@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Drawing Pad</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #111827;
+      --brand: #2563eb;
+      --brand-dark: #1d4ed8;
+      --border: #dbe3ef;
+      --muted: #64748b;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      font-family: "Source Sans Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+      color: #0f172a;
+    }
+    .pad-shell {
+      width: 100%;
+      max-width: 390px;
+      margin: 0 auto;
+      padding: 14px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.07);
+    }
+    .pad-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 22px;
+      margin: 0 4px 10px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      flex: none;
+      border-radius: 50%;
+      background: var(--brand);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+    .pad-top.warn { color: #b91c1c; }
+    .pad-top.warn .status-dot { background: #dc2626; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14); }
+    .canvas-wrap {
+      position: relative;
+      border: 2px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      background: #ffffff;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .canvas-wrap.active {
+      border-color: var(--brand);
+      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      background: #ffffff;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    .hint {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      pointer-events: none;
+      color: #94a3b8;
+      text-align: center;
+      padding: 18px;
+      opacity: 1;
+      transition: opacity 0.15s ease;
+    }
+    .canvas-wrap:not(.empty) .hint { opacity: 0; }
+    .hint svg { width: 34px; height: 34px; opacity: 0.75; }
+    .hint strong { font-size: 15px; color: #64748b; font-weight: 600; }
+    .hint span { font-size: 12.5px; }
+    .pad-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    button {
+      flex: 1;
+      height: 42px;
+      border: none;
+      border-radius: 11px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 650;
+      cursor: pointer;
+      transition: transform 0.07s ease, background 0.15s ease, box-shadow 0.15s ease;
+    }
+    button:active { transform: translateY(1px); }
+    button:focus-visible { outline: 3px solid rgba(37, 99, 235, 0.35); outline-offset: 2px; }
+    .btn-secondary {
+      background: #f1f5f9;
+      color: #334155;
+      border: 1px solid var(--border);
+    }
+    .btn-secondary:hover { background: #e2e8f0; }
+    .btn-primary {
+      background: var(--brand);
+      color: #ffffff;
+      box-shadow: 0 6px 15px rgba(37, 99, 235, 0.28);
+    }
+    .btn-primary:hover { background: var(--brand-dark); }
+  </style>
+</head>
+<body>
+  <div class="pad-shell" id="padShell">
+    <div class="pad-top" id="padTop">
+      <span class="status-dot"></span>
+      <span id="statusText">Draw one character in the box</span>
+    </div>
+    <div class="canvas-wrap empty" id="canvasWrap">
+      <canvas id="pad" width="360" height="360" aria-label="Handwriting drawing canvas"></canvas>
+      <div class="hint" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 19l7-7 3 3-7 7-3-3z"></path>
+          <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path>
+          <path d="M2 2l7.586 7.586"></path>
+          <circle cx="11" cy="11" r="2"></circle>
+        </svg>
+        <strong>Draw here</strong>
+        <span>Use your mouse or finger (touchscreen)</span>
+      </div>
+    </div>
+    <div class="pad-actions">
+      <button type="button" class="btn-secondary" id="clearBtn">Clear</button>
+      <button type="button" class="btn-primary" id="predictBtn">Predict</button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // ------------------------------------------------------------------
+      // Streamlit custom-component messaging protocol (no external library)
+      // ------------------------------------------------------------------
+      function postStreamlitMessage(payload) {
+        window.parent.postMessage(
+          Object.assign({ isStreamlitMessage: true }, payload),
+          "*"
+        );
+      }
+
+      function setFrameHeight() {
+        var shell = document.getElementById("padShell");
+        if (!shell) return;
+        var height = Math.ceil(shell.getBoundingClientRect().height) + 6;
+        postStreamlitMessage({ type: "streamlit:setFrameHeight", height: height });
+      }
+
+      function sendValue(value) {
+        postStreamlitMessage({
+          type: "streamlit:setComponentValue",
+          value: value,
+          dataType: "json"
+        });
+      }
+
+      // Tell Streamlit the component is ready to receive render messages.
+      postStreamlitMessage({ type: "streamlit:componentReady", apiVersion: 1 });
+
+      window.addEventListener("message", function (event) {
+        if (!event.data || event.data.type !== "streamlit:render") return;
+        // Keep the iframe height in sync whenever Streamlit re-renders.
+        setFrameHeight();
+        // A re-render after pressing Predict means Streamlit finished the run
+        // and the result is shown beside the pad; restore the ready hint.
+        if (pendingPrediction && !drawing) {
+          pendingPrediction = false;
+          setStatus(hasInk ? "Ready - press Predict" : "Draw one character in the box", false);
+        }
+      });
+
+      // ------------------------------------------------------------------
+      // Canvas drawing
+      // ------------------------------------------------------------------
+      var canvas = document.getElementById("pad");
+      var ctx = canvas.getContext("2d");
+      var wrap = document.getElementById("canvasWrap");
+      var padTop = document.getElementById("padTop");
+      var statusText = document.getElementById("statusText");
+      var clearBtn = document.getElementById("clearBtn");
+      var predictBtn = document.getElementById("predictBtn");
+
+      var INK_COLOR = "#111827";
+      var LINE_WIDTH = 21; // on a 360x360 canvas; scales down cleanly to 20x20
+      var drawing = false;
+      var hasInk = false;
+      var pendingPrediction = false;
+      var lastPoint = null;
+      var nonceCounter = 0;
+
+      function nextNonce() {
+        nonceCounter += 1;
+        return String(Date.now()) + "-" + String(nonceCounter);
+      }
+
+      function setStatus(message, warn) {
+        statusText.textContent = message;
+        padTop.classList.toggle("warn", Boolean(warn));
+      }
+
+      function configureBrush() {
+        ctx.strokeStyle = INK_COLOR;
+        ctx.fillStyle = INK_COLOR;
+        ctx.lineWidth = LINE_WIDTH;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+      }
+
+      function resetCanvas() {
+        ctx.save();
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.restore();
+        configureBrush();
+        hasInk = false;
+        drawing = false;
+        lastPoint = null;
+        wrap.classList.add("empty");
+        wrap.classList.remove("active");
+        setStatus("Draw one character in the box", false);
+      }
+
+      function getPoint(event) {
+        var rect = canvas.getBoundingClientRect();
+        return {
+          x: (event.clientX - rect.left) * (canvas.width / rect.width),
+          y: (event.clientY - rect.top) * (canvas.height / rect.height)
+        };
+      }
+
+      function drawDot(point) {
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, LINE_WIDTH / 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      canvas.addEventListener("pointerdown", function (event) {
+        if (event.button !== undefined && event.button !== 0 && event.pointerType === "mouse") {
+          return;
+        }
+        event.preventDefault();
+        drawing = true;
+        hasInk = true;
+        wrap.classList.remove("empty");
+        wrap.classList.add("active");
+        var point = getPoint(event);
+        lastPoint = point;
+        configureBrush();
+        drawDot(point);
+        try { canvas.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+        setStatus("Drawing... release and press Predict", false);
+      });
+
+      canvas.addEventListener("pointermove", function (event) {
+        if (!drawing || !lastPoint) return;
+        event.preventDefault();
+        var point = getPoint(event);
+        var mid = {
+          x: (lastPoint.x + point.x) / 2,
+          y: (lastPoint.y + point.y) / 2
+        };
+        ctx.beginPath();
+        ctx.moveTo(lastPoint.x, lastPoint.y);
+        ctx.quadraticCurveTo(lastPoint.x, lastPoint.y, mid.x, mid.y);
+        ctx.stroke();
+        lastPoint = point;
+      });
+
+      function finishStroke(event) {
+        if (!drawing) return;
+        drawing = false;
+        wrap.classList.remove("active");
+        if (lastPoint) {
+          var point = getPoint(event);
+          configureBrush();
+          ctx.beginPath();
+          ctx.moveTo(lastPoint.x, lastPoint.y);
+          ctx.lineTo(point.x, point.y);
+          ctx.stroke();
+          drawDot(point);
+          lastPoint = null;
+        }
+        setStatus("Ready - press Predict", false);
+      }
+
+      canvas.addEventListener("pointerup", finishStroke);
+      canvas.addEventListener("pointercancel", finishStroke);
+
+      clearBtn.addEventListener("click", function () {
+        pendingPrediction = false;
+        resetCanvas();
+        sendValue({ action: "clear", nonce: nextNonce() });
+      });
+
+      predictBtn.addEventListener("click", function () {
+        if (!hasInk) {
+          setStatus("Draw a character first", true);
+          wrap.classList.add("active");
+          window.setTimeout(function () { wrap.classList.remove("active"); }, 700);
+          return;
+        }
+        pendingPrediction = true;
+        setStatus("Sending drawing for recognition...", false);
+        sendValue({
+          action: "predict",
+          image: canvas.toDataURL("image/png"),
+          nonce: nextNonce()
+        });
+      });
+
+      // Initial state and responsive iframe height.
+      resetCanvas();
+      setFrameHeight();
+      if (typeof ResizeObserver !== "undefined") {
+        new ResizeObserver(function () { setFrameHeight(); }).observe(document.getElementById("padShell"));
+      }
+      window.addEventListener("resize", setFrameHeight);
+    })();
+  </script>
+</body>
+</html>
